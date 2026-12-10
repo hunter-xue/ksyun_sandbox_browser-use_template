@@ -164,6 +164,41 @@ with sync_playwright() as p:
 > - Playwright 连接请使用**方式 A**；方式 B（`?key=`）适用于 `curl` 等直接访问 CDP HTTP 端点的场景
 > - Key 错误或缺失时 Nginx 返回 `403 Forbidden`，连接将失败
 
+### 云端 HTTPS 网关（wss + access_token）场景
+
+当 CDP 通过**云端 HTTPS 域名**暴露、且平台网关要求 `?access_token=` 鉴权时（例如金山云 kbox 实例域名），默认的 `connect_over_cdp("https://<域名>/<KEY>")` 会在第二步 WebSocket 握手失败，原因：
+
+- 重写后的 `webSocketDebuggerUrl` 仍为 `ws://`（云端需要 `wss://`）
+- URL 中未保留平台 `access_token`
+
+**MCP 不受此问题影响**（streamable HTTP 无 WebSocket 升级，token 随 query 透传），仅使用 MCP 时无需任何特殊处理。
+
+此时**无需修改服务端**，客户端手动完成 HTTP 发现、修正协议并拼接 token 即可（`connect_over_cdp` 支持直接传 WebSocket URL）：
+
+```python
+import requests
+from playwright.sync_api import sync_playwright
+
+BASE = "https://<你的CDP域名>"   # 如 https://9222-xxxx.cn-beijing-6.instance.kbox.ksyun.com
+KEY = "mysecretkey"             # 与容器 ACCESS_KEY 一致
+TOKEN = "<平台 access_token>"
+
+# ① 手动 HTTP 发现
+info = requests.get(f"{BASE}/{KEY}/json/version", params={"access_token": TOKEN}).json()
+
+# ② 修正协议为 wss 并保留平台 token，直接以 WS URL 连接
+ws_url = info["webSocketDebuggerUrl"].replace("ws://", "wss://") + f"?access_token={TOKEN}"
+
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp(ws_url)
+    context = browser.contexts[0]
+    page = context.pages[0] if context.pages else context.new_page()
+    page.goto("https://example.com")
+    print(page.title())
+```
+
+> 内网 HTTP 场景（`http://IP:9222/<KEY>`）不受此问题影响，仍可按上文一步式 `connect_over_cdp` 直接连接。
+
 ## 通过 MCP 操控浏览器（streamable HTTP）
 
 镜像内置官方 [`@playwright/mcp`](https://github.com/microsoft/playwright-mcp)，以 **streamable HTTP** 对外发布，与 CDP 共用同一套 URL Key 鉴权（已实测：initialize / tools/list / browser_navigate 全流程）。
