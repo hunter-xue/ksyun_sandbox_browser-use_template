@@ -7,11 +7,32 @@ services:
     container_name: browser-sandbox
     shm_size: '2gb'
     ports:
-      - "6080:6080"   # noVNC Web 桌面
-      - "9222:9222"   # Chrome CDP
-      - "8931:8931"   # Playwright MCP
-      - "49983:49983" # envd 平台服务
+      # 默认只绑 127.0.0.1。对外开放请走 TLS 反代 / 平台网关，
+      # 不要把 6080/9222/8931 直接暴露公网（三者均有浏览器控制能力）。
+      - "127.0.0.1:6080:6080"   # noVNC Web 桌面（VNC WS 需 Key）
+      - "127.0.0.1:9222:9222"   # Chrome CDP（需 Key）
+      - "127.0.0.1:8931:8931"   # Playwright MCP（需 Key）
+      - "127.0.0.1:49983:49983" # envd 平台服务（无本项目鉴权，勿暴露）
     environment:
-      - ACCESS_KEY=${ACCESS_KEY:-mysecretkey}
+      # 不设默认值：未配置时 entrypoint 生成一次性随机 Key（重启即变，仅适合临时测试）
+      - ACCESS_KEY=${ACCESS_KEY:?请先 export ACCESS_KEY=<强随机密钥>}
+      # 本地直连 http 场景 WS 地址重写为 ws://；AgentKit HTTPS 网关下不设（默认 wss）
       - CDP_WS_PROTO=${CDP_WS_PROTO:-ws}
+      # 网关部署时显式指定对外 Host（否则取请求 Host 头）
+      - CDP_PUBLIC_HOST=${CDP_PUBLIC_HOST:-}
+      # 60s 窗口内错误 Key 上限（0=关闭），防暴力破解
+      - AUTH_FAIL_LIMIT=${AUTH_FAIL_LIMIT:-30}
+    # 容器最小权限：chromium --no-sandbox 不需要任何 capability
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # 可选：只读根文件系统（更强隔离，代价是容器重启后登录态丢失，
+    # 因为 chromium profile 改放 tmpfs）。人机协同要保持登录态则不要开。
+    # read_only: true
+    # tmpfs:
+    #   - /tmp
+    #   - /run
+    #   - /var/lib/dbus
+    #   - /root/chromium-profile
     restart: unless-stopped
